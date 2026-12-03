@@ -1,0 +1,6 @@
+@Practon.Api_HostAddress = http://localhost:5092
+
+GET {{Practon.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
