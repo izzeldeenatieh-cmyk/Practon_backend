@@ -192,3 +192,66 @@ public sealed class PlatformSetting
     public DateTimeOffset UpdatedUtc { get; set; } = DateTimeOffset.UtcNow;
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
 }
+public sealed class PointsLedgerEntry
+{
+    public long Id { get; set; }
+    public string StudentId { get; set; } = string.Empty;
+    public int LabId { get; set; }
+    public Guid? SubmissionId { get; set; }
+    public Guid? LabReviewId { get; set; }
+    public int PointsDelta { get; set; }
+    public string EntryReason { get; set; } = "Award"; // Award, Revocation, Adjustment
+    public string? Explanation { get; set; }
+    public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class Notification
+{
+    public long Id { get; set; }
+    public string UserId { get; set; } = string.Empty;
+    public string NotificationType { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    public string? TargetPath { get; set; }
+    public bool IsRead { get; set; }
+    public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ReadUtc { get; set; }
+}
+
+public sealed class Campaign
+{
+    public int Id { get; set; }
+    public string CampaignCode { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public string CampaignTrack { get; set; } = "RedTeam"; // RedTeam, BlueTeam, Capstone
+    public PublicationStatus CampaignStatus { get; set; } = PublicationStatus.Draft;
+    public string CreatedById { get; set; } = string.Empty;
+    public DateTimeOffset CreatedUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public ICollection<CampaignTask> Tasks { get; set; } = new List<CampaignTask>();
+}
+
+public sealed class CampaignTask
+{
+    public int Id { get; set; }
+    public int CampaignId { get; set; }
+    public Campaign Campaign { get; set; } = null!;
+    public string TaskCode { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Brief { get; set; } = string.Empty;
+    public int StepOrder { get; set; }
+    public int Points { get; set; }
+    public bool IsRequired { get; set; } = true;
+}
+
+public sealed class StudentCampaignAssignment
+{
+    public int Id { get; set; }
+    public string StudentId { get; set; } = string.Empty;
+    public int CampaignId { get; set; }
+    public Campaign Campaign { get; set; } = null!;
+    public string AssignedById { get; set; } = string.Empty;
+    public DateTimeOffset AssignedUtc { get; set; } = DateTimeOffset.UtcNow;
+    public string Status { get; set; } = "Assigned";
+}

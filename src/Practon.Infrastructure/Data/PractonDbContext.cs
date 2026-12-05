@@ -24,6 +24,11 @@ public sealed class PractonDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<StudentLabProgress> Progress => Set<StudentLabProgress>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
     public DbSet<PlatformSetting> PlatformSettings => Set<PlatformSetting>();
+    public DbSet<PointsLedgerEntry> PointsLedger => Set<PointsLedgerEntry>();
+    public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<Campaign> Campaigns => Set<Campaign>();
+    public DbSet<CampaignTask> CampaignTasks => Set<CampaignTask>();
+    public DbSet<StudentCampaignAssignment> CampaignAssignments => Set<StudentCampaignAssignment>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -105,5 +110,38 @@ public sealed class PractonDbContext : IdentityDbContext<ApplicationUser>
         });
 
         builder.Entity<PlatformSetting>().Property(x => x.RowVersion).IsRowVersion();
+
+        builder.Entity<PointsLedgerEntry>(e =>
+        {
+            e.HasIndex(x => new { x.StudentId, x.CreatedUtc });
+        });
+
+        builder.Entity<Notification>(e =>
+        {
+            e.HasIndex(x => new { x.UserId, x.IsRead, x.CreatedUtc });
+        });
+
+        builder.Entity<Campaign>(e =>
+        {
+            e.HasIndex(x => x.CampaignCode).IsUnique();
+        });
+
+        builder.Entity<CampaignTask>(e =>
+        {
+            e.HasIndex(x => new { x.CampaignId, x.TaskCode }).IsUnique();
+            e.HasOne(x => x.Campaign)
+             .WithMany(c => c.Tasks)
+             .HasForeignKey(x => x.CampaignId)
+             .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<StudentCampaignAssignment>(e =>
+        {
+            e.HasIndex(x => new { x.StudentId, x.CampaignId }).IsUnique();
+            e.HasOne(x => x.Campaign)
+             .WithMany()
+             .HasForeignKey(x => x.CampaignId)
+             .OnDelete(DeleteBehavior.Restrict);
+        });
     }
 }

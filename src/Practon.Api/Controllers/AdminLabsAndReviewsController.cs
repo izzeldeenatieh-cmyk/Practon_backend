@@ -23,6 +23,18 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
         _userManager = userManager;
     }
 
+    public sealed record CreateSystemRequest(string SystemCode, string Name, string? Description, int DisplayOrder);
+    public sealed record CreateLabRequest(
+        string LabCode,
+        int? PrimarySystemId,
+        string Track,
+        int DisplayOrder,
+        string Title,
+        string Objective,
+        string TaskDescription,
+        string Difficulty,
+        int Points,
+        int MaxAttempts);
     public sealed record AssignLabRequest(List<string> StudentIds, DateTimeOffset? DueUtc);
     public sealed record ReviewDecisionRequest(string? Feedback, string ExpectedRowVersion, Guid ReviewCommandId);
 
@@ -34,16 +46,63 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
             .Select(s => new
             {
                 s.Id,
-                s.Code,
+                systemCode = s.Code,
                 s.Name,
                 s.Description,
                 s.DisplayOrder,
-                status = s.PublicationStatus.ToString(),
+                publicationStatus = s.PublicationStatus.ToString(),
                 labsCount = s.Labs.Count
             })
             .ToListAsync();
 
         return Ok(systems);
+    }
+
+    [HttpPost("systems")]
+    public async Task<IActionResult> CreateSystem([FromBody] CreateSystemRequest request)
+    {
+        if (await _db.TrainingSystems.AnyAsync(s => s.Code == request.SystemCode))
+            return Conflict(new { message = "System code already exists." });
+
+        var sys = new TrainingSystem
+        {
+            Code = request.SystemCode.Trim(),
+            Name = request.Name.Trim(),
+            Description = request.Description?.Trim() ?? string.Empty,
+            DisplayOrder = request.DisplayOrder,
+            PublicationStatus = PublicationStatus.Draft
+        };
+
+        _db.TrainingSystems.Add(sys);
+        _db.AuditEvents.Add(new AuditEvent
+        {
+            ActorId = _userManager.GetUserId(User),
+            Action = "CreateSystem",
+            EntityType = "TrainingSystem",
+            EntityId = sys.Code
+        });
+
+        await _db.SaveChangesAsync();
+        return Ok(new { id = sys.Id, systemCode = sys.Code, sys.Name });
+    }
+
+    [HttpPost("systems/{id:int}/publish")]
+    public async Task<IActionResult> PublishSystem(int id)
+    {
+        var sys = await _db.TrainingSystems.FindAsync(id);
+        if (sys is null) return NotFound();
+
+        sys.PublicationStatus = PublicationStatus.Published;
+        _db.AuditEvents.Add(new AuditEvent
+        {
+            ActorId = _userManager.GetUserId(User),
+            Action = "PublishSystem",
+            EntityType = "TrainingSystem",
+            EntityId = sys.Id.ToString()
+        });
+
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "System published." });
     }
 
     [HttpGet("labs")]
@@ -57,12 +116,13 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
             {
                 l.Id,
                 l.LabCode,
-                systemCode = l.PrimarySystem.Code,
-                systemName = l.PrimarySystem.Name,
+                l.PrimarySystemId,
+                systemCode = l.PrimarySystem != null ? l.PrimarySystem.Code : null,
+                systemName = l.PrimarySystem != null ? l.PrimarySystem.Name : null,
                 track = l.Track.ToString(),
-                status = l.PublicationStatus.ToString(),
+                publicationStatus = l.PublicationStatus.ToString(),
                 currentVersion = l.Versions
-                    .Where(v => v.Id == l.CurrentVersionId)
+                    .OrderByDescending(v => v.VersionNumber)
                     .Select(v => new { v.Id, v.VersionNumber, v.Title, difficulty = v.Difficulty.ToString(), v.Points })
                     .FirstOrDefault()
             })
@@ -71,10 +131,91 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
         return Ok(labs);
     }
 
+    [HttpPost("labs")]
+    public async Task<IActionResult> CreateLab([FromBody] CreateLabRequest request)
+    {
+        if (await _db.Labs.AnyAsync(l => l.LabCode == request.LabCode))
+            return Conflict(new { message = "Lab code already exists." });
+
+        var adminId = _userManager.GetUserId(User)!;
+        var track = Enum.TryParse<LabTrack>(request.Track, true, out var parsedTrack) ? parsedTrack : LabTrack.Application;
+        var diff = Enum.TryParse<LabDifficulty>(request.Difficulty, true, out var parsedDiff) ? parsedDiff : LabDifficulty.Beginner;
+
+        await using var tx = await _db.Database.BeginTransactionAsync();
+
+        var lab = new Lab
+        {
+            LabCode = request.LabCode.Trim(),
+            PrimarySystemId = request.PrimarySystemId ?? 1,
+            Track = track,
+            DisplayOrder = request.DisplayOrder,
+            PublicationStatus = PublicationStatus.Draft,
+            CreatedById = adminId
+        };
+        _db.Labs.Add(lab);
+        await _db.SaveChangesAsync();
+
+        var version = new LabVersion
+        {
+            LabId = lab.Id,
+            VersionNumber = 1,
+            Title = request.Title.Trim(),
+            Objective = request.Objective.Trim(),
+            TaskDescription = request.TaskDescription.Trim(),
+            Difficulty = diff,
+            Points = request.Points,
+            MaxAttempts = request.MaxAttempts
+        };
+        _db.LabVersions.Add(version);
+        await _db.SaveChangesAsync();
+
+        lab.CurrentVersionId = version.Id;
+        _db.AuditEvents.Add(new AuditEvent
+        {
+            ActorId = adminId,
+            Action = "CreateLab",
+            EntityType = "Lab",
+            EntityId = lab.Id.ToString(),
+            MetadataJson = $"{{\"labCode\":\"{lab.LabCode}\"}}"
+        });
+
+        await _db.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        return Ok(new { id = lab.Id, lab.LabCode, versionId = version.Id });
+    }
+
+    [HttpPost("labs/{id:int}/publish")]
+    public async Task<IActionResult> PublishLab(int id)
+    {
+        var lab = await _db.Labs.Include(l => l.Versions).FirstOrDefaultAsync(l => l.Id == id);
+        if (lab is null) return NotFound();
+
+        lab.PublicationStatus = PublicationStatus.Published;
+        var latestVersion = lab.Versions.OrderByDescending(v => v.VersionNumber).FirstOrDefault();
+        if (latestVersion is not null)
+        {
+            latestVersion.PublishedUtc = DateTimeOffset.UtcNow;
+            lab.CurrentVersionId = latestVersion.Id;
+        }
+
+        _db.AuditEvents.Add(new AuditEvent
+        {
+            ActorId = _userManager.GetUserId(User),
+            Action = "PublishLab",
+            EntityType = "Lab",
+            EntityId = lab.Id.ToString()
+        });
+
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "Lab published." });
+    }
+
+    [HttpPost("labs/{labId:int}/assign")]
     [HttpPost("labs/{labId:int}/assignments")]
     public async Task<IActionResult> AssignLab(int labId, [FromBody] AssignLabRequest request)
     {
-        var lab = await _db.Labs.FindAsync(labId);
+        var lab = await _db.Labs.Include(l => l.Versions).FirstOrDefaultAsync(l => l.Id == labId);
         if (lab is null) return NotFound(new { message = "Lab not found." });
         if (lab.PublicationStatus != PublicationStatus.Published)
         {
@@ -82,6 +223,7 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
         }
 
         var adminId = _userManager.GetUserId(User)!;
+        var labTitle = lab.Versions.OrderByDescending(v => v.VersionNumber).FirstOrDefault()?.Title ?? lab.LabCode;
         var createdCount = 0;
 
         foreach (var studentId in request.StudentIds.Distinct())
@@ -97,12 +239,31 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
                     DueUtc = request.DueUtc,
                     AssignmentStatus = AssignmentStatus.Assigned
                 });
+
+                _db.Notifications.Add(new Notification
+                {
+                    UserId = studentId,
+                    NotificationType = "LabAssigned",
+                    Title = $"New Lab Assigned: {lab.LabCode}",
+                    Message = $"You have been assigned '{labTitle}'.",
+                    TargetPath = $"/student/labs/{lab.Id}"
+                });
+
                 createdCount++;
             }
         }
 
+        _db.AuditEvents.Add(new AuditEvent
+        {
+            ActorId = adminId,
+            Action = "AssignLab",
+            EntityType = "Lab",
+            EntityId = lab.Id.ToString(),
+            MetadataJson = $"{{\"assignedCount\":{createdCount}}}"
+        });
+
         await _db.SaveChangesAsync();
-        return Ok(new { message = $"Assigned lab {lab.LabCode} to {createdCount} student(s)." });
+        return Ok(new { assigned = createdCount, message = $"Assigned lab {lab.LabCode} to {createdCount} student(s)." });
     }
 
     [HttpGet("submissions")]
@@ -147,6 +308,7 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
 
         var submission = await _db.Submissions
             .Include(s => s.LabVersion)
+            .ThenInclude(v => v.Lab)
             .Include(s => s.Assignment)
             .FirstOrDefaultAsync(s => s.Id == id);
 
@@ -171,14 +333,15 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
         submission.ReviewerFeedback = request.Feedback;
         submission.Assignment.AssignmentStatus = AssignmentStatus.Completed;
 
-        _db.Reviews.Add(new LabReview
+        var review = new LabReview
         {
             SubmissionId = submission.Id,
             ReviewCommandId = request.ReviewCommandId,
             ReviewerId = reviewerId,
             Decision = ReviewDecision.Approved,
             Reason = request.Feedback
-        });
+        };
+        _db.Reviews.Add(review);
 
         var alreadyCompleted = await _db.Progress
             .AnyAsync(p => p.StudentId == submission.StudentId && p.LabId == submission.LabVersion.LabId);
@@ -194,7 +357,27 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
                 AwardedPoints = awardedPoints,
                 ApprovedSubmissionId = submission.Id
             });
+
+            _db.PointsLedger.Add(new PointsLedgerEntry
+            {
+                StudentId = submission.StudentId,
+                LabId = submission.LabVersion.LabId,
+                SubmissionId = submission.Id,
+                LabReviewId = review.Id,
+                PointsDelta = awardedPoints,
+                EntryReason = "Award",
+                Explanation = $"Approved solution for {submission.LabVersion.Lab.LabCode}"
+            });
         }
+
+        _db.Notifications.Add(new Notification
+        {
+            UserId = submission.StudentId,
+            NotificationType = "SubmissionApproved",
+            Title = $"Solution Approved: {submission.LabVersion.Lab.LabCode}",
+            Message = $"Your submission was approved (+{awardedPoints} pts).",
+            TargetPath = $"/student/labs/{submission.LabVersion.LabId}"
+        });
 
         _db.AuditEvents.Add(new AuditEvent
         {
@@ -226,6 +409,8 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
         }
 
         var submission = await _db.Submissions
+            .Include(s => s.LabVersion)
+            .ThenInclude(v => v.Lab)
             .Include(s => s.Assignment)
             .FirstOrDefaultAsync(s => s.Id == id);
 
@@ -258,6 +443,15 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
             Reason = request.Feedback.Trim()
         });
 
+        _db.Notifications.Add(new Notification
+        {
+            UserId = submission.StudentId,
+            NotificationType = "SubmissionNeedsRevision",
+            Title = $"Revision Requested: {submission.LabVersion.Lab.LabCode}",
+            Message = request.Feedback.Trim(),
+            TargetPath = $"/student/labs/{submission.LabVersion.LabId}"
+        });
+
         _db.AuditEvents.Add(new AuditEvent
         {
             ActorId = reviewerId,
@@ -275,5 +469,38 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
             completed = false,
             pointsAwarded = 0
         });
+    }
+
+    [HttpGet("audit-events")]
+    public async Task<IActionResult> GetAuditEvents([FromQuery] int take = 100)
+    {
+        var events = await _db.AuditEvents
+            .OrderByDescending(e => e.CreatedUtc)
+            .Take(Math.Clamp(take, 1, 500))
+            .Select(e => new
+            {
+                e.Id,
+                e.ActorId,
+                e.Action,
+                e.EntityType,
+                e.EntityId,
+                e.Outcome,
+                e.MetadataJson,
+                e.CreatedUtc
+            })
+            .ToListAsync();
+
+        return Ok(events);
+    }
+
+    [HttpGet("points-ledger")]
+    public async Task<IActionResult> GetPointsLedger()
+    {
+        var entries = await _db.PointsLedger
+            .OrderByDescending(p => p.CreatedUtc)
+            .Take(200)
+            .ToListAsync();
+
+        return Ok(entries);
     }
 }
