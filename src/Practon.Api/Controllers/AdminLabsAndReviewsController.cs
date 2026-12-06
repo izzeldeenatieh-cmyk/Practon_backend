@@ -267,14 +267,16 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
     }
 
     [HttpGet("submissions")]
-    public async Task<IActionResult> GetSubmissions([FromQuery] string? status = "PendingReview")
+    public async Task<IActionResult> GetSubmissions([FromQuery] string? status = null)
     {
         var query = _db.Submissions
             .Include(s => s.LabVersion)
             .ThenInclude(v => v.Lab)
             .AsQueryable();
 
-        if (!string.IsNullOrWhiteSpace(status) && Enum.TryParse<SubmissionStatus>(status, true, out var parsedStatus))
+        if (!string.IsNullOrWhiteSpace(status) &&
+            !status.Equals("all", StringComparison.OrdinalIgnoreCase) &&
+            Enum.TryParse<SubmissionStatus>(status, true, out var parsedStatus))
         {
             query = query.Where(s => s.Status == parsedStatus);
         }
@@ -291,6 +293,8 @@ public sealed class AdminLabsAndReviewsController : ControllerBase
                 s.AnswerRedacted,
                 status = s.Status.ToString(),
                 s.SubmittedUtc,
+                s.ReviewedUtc,
+                s.ReviewerFeedback,
                 rowVersion = Convert.ToBase64String(s.RowVersion)
             })
             .ToListAsync();
